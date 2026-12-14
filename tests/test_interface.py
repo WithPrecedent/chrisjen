@@ -14,7 +14,7 @@ import nagata
 import pytest
 
 import chrisjen
-from chrisjen import workshop
+from chrisjen import workflows, workshop
 
 SETTINGS = pathlib.Path(__file__).parent / 'cancer_settings.ini'
 
@@ -467,3 +467,104 @@ def test_a_step_with_a_section_is_a_worker(tmp_path: pathlib.Path) -> None:
     clean = next(iter(project.workflow))
     assert isinstance(clean, chrisjen.Survey)
     assert sorted(paths(clean)) == [['drop_negatives'], ['none']]
+
+
+""" Winning Settings """
+
+
+def contests() -> dict[str, Any]:
+    """Settings with a contest of steps and a contest without steps."""
+    return {
+        'demo_project': {'demo_workers': 'prepare, model'},
+        'prepare': {
+            'design': 'contest',
+            'criterion': 'chrisjen_test_scores.total',
+            'n_jobs': 1,
+            'steps': 'clean, resize',
+            'clean_techniques': 'drop_negatives',
+            'resize_techniques': 'scale, halve'},
+        'model': {
+            'design': 'contest',
+            'criterion': 'chrisjen_test_scores.total',
+            'techniques': 'halve, none'},
+        'scale_parameters': {'factor': 3},
+        'halve_parameters': {'unused': True},
+        'halve_resize_parameters': {'unused': True},
+    }
+
+
+def test_winning_settings_keep_only_the_winning_path(
+    tmp_path: pathlib.Path) -> None:
+    project = chrisjen.Project.create(
+        contests(), item = [1, -2, 3], clerk = tmp_path)
+    assert project.result == [3, 9]
+    winning = project.winning_settings()
+    assert winning is not None
+    assert dict(winning['prepare']) == {
+        'steps': 'clean, resize',
+        'clean_techniques': 'drop_negatives',
+        'resize_techniques': 'scale'}
+    assert dict(winning['model']) == {'techniques': 'none'}
+    # The settings of the techniques that lost are dropped, and the
+    # project's own settings are not changed.
+    assert 'halve_parameters' not in winning
+    assert 'halve_resize_parameters' not in winning
+    assert dict(winning['scale_parameters']) == {'factor': 3}
+    assert 'design' in project.idea['prepare']
+    again = chrisjen.Project.create(
+        dict(winning), item = [1, -2, 3], clerk = tmp_path)
+    assert isinstance(again.workflow, chrisjen.Flow)
+    assert again.result == [3, 9]
+
+
+def test_winning_settings_keep_a_technique_that_is_still_used(
+    tmp_path: pathlib.Path) -> None:
+    settings = contests()
+    settings['demo_project']['demo_workers'] = 'prepare, model, finish'
+    settings['finish'] = {'techniques': 'halve'}
+    project = chrisjen.Project.create(
+        settings, item = [1, -2, 3], clerk = tmp_path)
+    winning = project.winning_settings()
+    assert winning is not None
+    assert dict(winning['halve_parameters']) == {'unused': True}
+    assert 'halve_resize_parameters' not in winning
+
+
+def test_winning_settings_without_a_contest(tmp_path: pathlib.Path) -> None:
+    project = chrisjen.Project.create(
+        {'demo_project': {'techniques': 'halve'}},
+        item = [2],
+        clerk = tmp_path,
+        automatic = False)
+    with pytest.raises(ValueError, match = 'apply the project'):
+        project.winning_settings()
+    project.apply()
+    assert project.winning_settings() is None
+
+
+""" Workflows """
+
+
+def test_finding_the_parts_of_a_workflow(tmp_path: pathlib.Path) -> None:
+    project = chrisjen.Project.create(
+        contests(), item = [1, -2, 3], clerk = tmp_path, automatic = False)
+    names = [node.name for node in workflows.list_nodes(project.workflow)]
+    assert names == [
+        'prepare', 'drop_negatives_clean', 'drop_negatives', 'scale_resize',
+        'scale', 'halve_resize', 'halve', 'model', 'halve', 'none']
+    assert [c.name for c in workflows.list_contests(project.workflow)] == [
+        'prepare', 'model']
+    assert workflows.list_nodes(None) == []
+    nodes = {node.name: node for node in workflows.list_nodes(project.workflow)}
+    assert workflows.technique_and_step(nodes['scale_resize']) == (
+        'scale', 'resize')
+    assert workflows.technique_and_step(nodes['scale']) is None
+    prepare, model = workflows.list_contests(project.workflow)
+    assert workflows.name_path_positions(prepare.walk()) == {
+        0: 'clean', 1: 'resize'}
+    # The techniques are named for their genre in the library.
+    assert workflows.name_path_positions(model.walk()) == {0: 'vertex'}
+    assert workflows.name_path_positions(
+        [[chrisjen.NullVertex()], [chrisjen.NullVertex()]]) == {0: 'step_1'}
+    assert workflows.name_path_positions(project.workflow.walk()) == {}
+

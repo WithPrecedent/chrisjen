@@ -60,7 +60,9 @@ class Technique(base.Vertex):
         Args:
             item: data or object to change.
             **kwargs: keyword arguments for the tool. Any that the tool does
-                not accept are dropped.
+                not accept are dropped, with a warning in the log for one
+                whose name looks like a misspelled parameter of the tool (see
+                `utilities.warn_of_misspellings`).
 
         Raises:
             ImportError: if `contents` is an import path that cannot be
@@ -88,7 +90,9 @@ class Technique(base.Vertex):
                 f'callable: override apply to use it'
             )
             raise TypeError(message)
-        return tool(item, **utilities.accepted_arguments(tool, kwargs))
+        accepted = utilities.accepted_arguments(tool, kwargs)
+        utilities.warn_of_misspellings(tool, kwargs, accepted, str(self.name))
+        return tool(item, **accepted)
 
     """ Dunder Methods """
 

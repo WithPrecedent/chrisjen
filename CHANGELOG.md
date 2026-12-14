@@ -4,6 +4,44 @@ All notable changes to this project will be documented in this file.
 
 <!-- insertion marker -->
 
+## 0.5.1
+
+Moves the parts of `amos` that are about workflows, rather than data, into
+`chrisjen`, so that any package built on `chrisjen` can use them.
+
+* Fixed `Contest`, which kept a first path whose score is NaN as the winner
+  (nothing compares greater than NaN). A NaN score now ranks below every
+  other score.
+* `Contest` and `Survey` can apply their paths at once, each in its own
+  process: set `n_jobs` (more than 1, or -1 for one for each processor) in
+  the worker's section of the settings. This needs `joblib`, which the new
+  "parallel" extra installs. The results are compared in the order of the
+  paths, as they are one at a time. A design can pass state (such as context
+  variables) to each path's process by overriding `_path_state` and
+  `_restored_path_state`.
+* Added `SkippedPathError`. A node that raises it leaves its path out of a
+  `Contest` or `Survey`, which keeps the reason in its new `excluded`
+  attribute. If every path is left out, the worker raises the error itself,
+  so a worker that is a path of another comparison is left out in turn.
+* Added `Project.winning_settings`, which returns settings that repeat only
+  the winning path of each contest: each contest becomes a flow of its
+  winning techniques, and the settings of the techniques that lost are
+  dropped. A subclass can extend it with `_winner_of`, `_names_in_use`, and
+  `_drop_unused_settings`.
+* Added the `workflows` module, with `list_nodes`, `list_contests`,
+  `technique_and_step`, and `name_path_positions`, which find the parts of
+  a built workflow.
+* Added the `presets` module: `Preset` and `expand_presets` fill in the
+  settings of a project's workers from a named preset, keeping every
+  setting already there.
+* Added `utilities.describe_tool`, `utilities.preserved_logging`,
+  `utilities.requirements`, `utilities.extra_of`, and
+  `utilities.import_tool`, which names the extra that installs a missing
+  package.
+* Added `utilities.warn_of_misspellings`. A `Technique` now logs a warning
+  when it drops a parameter whose name is close to one that its tool
+  accepts (such as "factr" for "factor").
+
 ## 0.5.0
 
 * Made four helpers public for packages built on `chrisjen`:

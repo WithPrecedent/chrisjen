@@ -8,6 +8,8 @@ Contents:
     Vertex: base class for nodes in a project workflow.
     Criteria: scores the results of a workflow.
     Report: base class for reports that describe a project.
+    SkippedPathError: raised by a node to leave its path out of a comparison
+        of paths.
 
 """
 
@@ -808,6 +810,22 @@ class Report(Genre, abc.ABC):
 
         """
         raise NotImplementedError
+
+
+class SkippedPathError(Exception):
+    """Raised by a node to leave its path out of a comparison of paths.
+
+    A worker that compares paths (such as a `Contest` or a `Survey`) applies
+    each path in turn. If a node in a path raises this error, the path is
+    left out: it is not scored, and the message is kept in the worker's
+    `excluded` as the reason. If every path is left out, the worker raises
+    this error itself, so that a worker that is a path of another comparison
+    is left out in turn.
+
+    """
+
+
+""" Private Functions """
 
 
 def _wrap_apply(method: Callable[..., Any]) -> Callable[..., Any]:

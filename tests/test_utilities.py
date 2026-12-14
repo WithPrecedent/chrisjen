@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import abc
 import inspect
+import logging
+import statistics
 from typing import Any
 
 import pytest
 
+import chrisjen
 from chrisjen import utilities
 
 
@@ -316,3 +319,84 @@ def test_apply_path() -> None:
     assert utilities._apply_path(path, 0) == 11
     assert utilities._apply_path(path, 0, bonus = 100) == 211
     assert utilities._apply_path([], 5) == 5
+
+
+def test_describe_tool() -> None:
+    assert utilities.describe_tool(None) is None
+    assert utilities.describe_tool('a.b') == 'a.b'
+    assert utilities.describe_tool(statistics.fmean) == 'statistics.fmean'
+    assert utilities.describe_tool(logging.Logger) == 'logging.Logger'
+    assert utilities.describe_tool(logging.getLogger('x')) == 'logging.Logger'
+
+
+def test_preserved_logging_restores_the_root_logger() -> None:
+    root = logging.getLogger()
+    level, handlers = root.level, list(root.handlers)
+    with utilities.preserved_logging():
+        logging.basicConfig(level = logging.INFO, force = True)
+        assert root.level == logging.INFO
+    assert root.level == level
+    assert root.handlers == handlers
+
+
+def test_requirements_name_the_extra_of_each_package() -> None:
+    required = dict(utilities.requirements('chrisjen'))
+    assert required['bobbie'] is None
+    assert required['joblib'] == 'parallel'
+    assert utilities.requirements('not-a-real-distribution') == ()
+
+
+def test_extra_of() -> None:
+    assert utilities.extra_of('joblib', 'chrisjen') == 'parallel'
+    assert utilities.extra_of('bobbie', 'chrisjen') is None
+    assert utilities.extra_of(
+        'lib', 'chrisjen', import_names = {'joblib': 'lib'}) == 'parallel'
+    assert utilities.extra_of(
+        'other', 'chrisjen', extras = {'other': 'demo'}) == 'demo'
+
+
+def test_import_tool_names_the_extra_for_a_missing_package() -> None:
+    assert utilities.import_tool(len) is len
+    assert utilities.import_tool('statistics.fmean') is statistics.fmean
+    with pytest.raises(
+        ImportError, match = r'pip install chrisjen\[demo\]"$'):
+        utilities.import_tool(
+            'not_a_real_package.Tool',
+            'chrisjen',
+            extras = {'not_a_real_package': 'demo'})
+    with pytest.raises(ImportError, match = 'no module'):
+        utilities.import_tool('not_a_real_package.Tool')
+    with pytest.raises(ImportError, match = 'no module'):
+        utilities.import_tool('another_missing_package.Tool', 'chrisjen')
+
+
+def test_misspelled_arguments_are_reported(
+    caplog: pytest.LogCaptureFixture) -> None:
+
+    def tool(item: Any, factor: int = 1, offset: int = 0) -> Any:
+        return item * factor + offset
+
+    arguments = {'factr': 2, 'unrelated': 1}
+    accepted = utilities.accepted_arguments(tool, arguments)
+    with caplog.at_level(logging.WARNING, logger = 'chrisjen'):
+        utilities.warn_of_misspellings(tool, arguments, accepted, 'scale')
+    assert "'factr': did you mean 'factor'" in caplog.text
+    assert 'unrelated' not in caplog.text
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger = 'chrisjen'):
+        utilities.warn_of_misspellings(
+            tool, arguments, accepted, 'scale', names = ['offset'])
+    assert caplog.text == ''
+
+
+def test_a_technique_reports_a_misspelled_parameter(
+    caplog: pytest.LogCaptureFixture) -> None:
+
+    def scale(item: Any, factor: int = 1) -> Any:
+        return item * factor
+
+    node = chrisjen.Technique(
+        name = 'scale', contents = scale, parameters = {'factr': 3})
+    with caplog.at_level(logging.WARNING, logger = 'chrisjen'):
+        assert node.apply(2) == 2
+    assert "'scale' does not use the parameter 'factr'" in caplog.text

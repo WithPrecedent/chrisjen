@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import dataclasses
+import math
 from typing import Any
 
 import pytest
@@ -214,6 +217,112 @@ def test_a_design_can_observe_each_result_before_it_is_dropped() -> None:
     assert contest.apply(10) == 5.0
     assert contest.results == {'half': 5.0}
     assert contest.notes == {'half': (5.0, -5.0), 'none': (10, -10)}
+
+
+
+def test_a_score_that_is_not_a_number_ranks_last() -> None:
+    contest = worker(
+        chrisjen.Contest,
+        [[
+            technique('nan', lambda x: math.nan),
+            technique('low', lambda x: 1.0),
+            technique('high', lambda x: 2.0)]],
+        criteria = chrisjen.Criteria(contents = lambda x: x))
+    assert contest.apply(0) == 2.0
+    assert contest.winner == 'high'
+    contest = worker(
+        chrisjen.Contest,
+        [[technique('nan', lambda x: math.nan), technique('one', lambda x: 1)]],
+        criteria = chrisjen.Criteria(contents = lambda x: x))
+    assert contest.apply(0) == 1
+    assert contest.winner == 'one'
+
+
+def leave_out(item: Any) -> Any:
+    message = 'the data do not suit this path'
+    raise chrisjen.SkippedPathError(message)
+
+
+def test_a_node_can_leave_its_path_out() -> None:
+    contest = worker(
+        chrisjen.Contest,
+        [[technique('skip', leave_out), technique('one', lambda x: x + 1)]],
+        criteria = chrisjen.Criteria(contents = lambda x: x))
+    assert contest.apply(1) == 2
+    assert contest.scores == {'one': 2}
+    assert contest.excluded == {'skip': 'the data do not suit this path'}
+
+
+def test_a_comparison_that_leaves_out_every_path_raises() -> None:
+    contest = worker(
+        chrisjen.Contest,
+        [[technique('skip', leave_out)]],
+        criteria = chrisjen.Criteria(contents = lambda x: x))
+    with pytest.raises(
+        chrisjen.SkippedPathError, match = 'left out every path: skip'):
+        contest.apply(1)
+    survey = worker(chrisjen.Survey, [[technique('skip', leave_out)]])
+    with pytest.raises(chrisjen.SkippedPathError, match = 'every path'):
+        survey.apply(1)
+    survey = worker(
+        chrisjen.Survey,
+        [[technique('skip', leave_out), technique('two', lambda x: 2)]])
+    assert survey.apply(1) == 2
+    assert survey.excluded == {'skip': 'the data do not suit this path'}
+
+
+def test_paths_can_be_applied_at_once() -> None:
+    nodes = [[
+        technique('one', lambda x: x + 1),
+        technique('skip', leave_out),
+        technique('three', lambda x: x + 3)]]
+    criteria = chrisjen.Criteria(contents = lambda x: -x)
+    sequential = worker(chrisjen.Contest, nodes, criteria = criteria)
+    parallel = worker(
+        chrisjen.Contest, nodes, criteria = criteria, n_jobs = 2)
+    assert parallel.apply(1) == sequential.apply(1) == 2
+    assert parallel.scores == sequential.scores == {'one': -2, 'three': -4}
+    assert parallel.excluded == sequential.excluded
+    survey = worker(chrisjen.Survey, nodes, n_jobs = 2)
+    assert survey.apply(1) == 3
+
+
+_BRANCH: contextvars.ContextVar[str] = contextvars.ContextVar(
+    '_BRANCH', default = '')
+
+
+@contextlib.contextmanager
+def _labeled(label: str) -> Any:
+    token = _BRANCH.set(label)
+    try:
+        yield
+    finally:
+        _BRANCH.reset(token)
+
+
+def test_each_path_is_applied_in_the_state_that_the_design_gives() -> None:
+
+    @dataclasses.dataclass
+    class Labeling(chrisjen.Contest):
+        """A contest that applies each path with its label in a variable."""
+
+        def _path_state(self) -> Any:
+            return 'run'
+
+        @staticmethod
+        def _restored_path_state(
+            state: Any,
+            label: str) -> contextlib.AbstractContextManager[Any]:
+            return _labeled(f'{state}: {label}')
+
+    nodes = [[
+        technique('a', lambda x: f'{x}{_BRANCH.get()}'),
+        technique('bb', lambda x: f'{x}{_BRANCH.get()}')]]
+    contest = worker(
+        Labeling, nodes, criteria = chrisjen.Criteria(contents = len))
+    assert contest.apply('>') == '>run: bb'
+    assert contest.results == {'a': '>run: a', 'bb': '>run: bb'}
+    assert _BRANCH.get() == ''
 
 
 class Big:

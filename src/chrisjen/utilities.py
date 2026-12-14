@@ -2,24 +2,59 @@
 
 Contents:
     accepted_arguments: limits keyword arguments to those a function accepts.
+    describe_tool: returns a name for a tool that can be stored in a record.
+    extra_of: returns the optional extra of a distribution that installs a
+        package.
     flatten_dict: returns the values of a nested `dict` in one level.
     import_object: imports an object from its import path.
+    import_tool: imports a tool from its import path, naming the extra that
+        installs it if it is missing.
     label_path: returns the label of a path: the names of its nodes.
     listify_names: returns a `list` of names from a setting.
+    preserved_logging: restores the root logger after code that changes it.
+    requirements: returns the packages that a distribution requires, and the
+        extra of each.
+    warn_of_misspellings: logs a warning for arguments that look like a
+        misspelled name.
+    logger: the module's logger.
+    _REQUIREMENT_NAME: the name of the package at the start of a
+        requirement.
+    _REQUIREMENT_EXTRA: the extra in the marker of a requirement.
 
 """
 
 from __future__ import annotations
 
 import abc
+import contextlib
+import difflib
+import functools
 import importlib
+import importlib.metadata
+import importlib.util
 import inspect
+import logging
 import re
 from collections.abc import MutableMapping
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
+    from collections.abc import (
+        Callable,
+        Generator,
+        Hashable,
+        Iterable,
+        Mapping,
+        Sequence,
+    )
+
+logger = logging.getLogger(__name__)
+
+# The name of the package at the start of a requirement (such as
+# "scikit-learn>=1.5") and the extra in its marker (such as
+# "; extra == 'sampling'").
+_REQUIREMENT_NAME: re.Pattern[str] = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*')
+_REQUIREMENT_EXTRA: re.Pattern[str] = re.compile(r"extra == '([^']+)'")
 
 
 def accepted_arguments(
@@ -47,6 +82,62 @@ def accepted_arguments(
     ):
         return dict(arguments)
     return {k: v for k, v in arguments.items() if k in parameters}
+
+
+def describe_tool(tool: Any) -> str | None:
+    """Returns a name for `tool` that can be stored in a record.
+
+    Args:
+        tool: an import path, a callable, an instance, or `None`.
+
+    Returns:
+        `tool` itself if it is a `str`, the module and qualified name of a
+            callable or of the class of an instance, or `None` if `tool` is
+            `None`.
+
+    """
+    if tool is None or isinstance(tool, str):
+        return tool
+    kind = tool if inspect.isclass(tool) or callable(tool) else type(tool)
+    module = getattr(kind, '__module__', None)
+    name = getattr(kind, '__qualname__', None) or repr(kind)
+    return f'{module}.{name}' if module else name
+
+
+def extra_of(
+    package: str,
+    distribution: str,
+    *,
+    extras: Mapping[str, str] | None = None,
+    import_names: Mapping[str, str] | None = None) -> str | None:
+    """Returns the optional extra of `distribution` that installs `package`.
+
+    Args:
+        package: the name that the package is imported by (such as
+            "imblearn").
+        distribution: the installed distribution whose extras are searched
+            (such as "amos").
+        extras: extras to check first, by the name that each package is
+            imported by. Defaults to `None`.
+        import_names: the names that packages are imported by, by the names
+            they are installed by, for those whose import name is not their
+            installed name with "-" replaced by "_" (such as `{"scikit-learn":
+            "sklearn"}`). Defaults to `None`.
+
+    Returns:
+        The extra (such as "sampling"), or `None` if no extra installs it.
+            `extras` is checked first, and then the extras in the
+            requirements of `distribution` (other than "all").
+
+    """
+    if extras and package in extras:
+        return extras[package]
+    names = import_names or {}
+    for name, extra in requirements(distribution):
+        imported = names.get(name, name.replace('-', '_'))
+        if extra not in {None, 'all'} and imported == package:
+            return extra
+    return None
 
 
 def import_object(path: str) -> Any:
@@ -96,6 +187,69 @@ def import_object(path: str) -> Any:
         return item
     message = f'cannot import {path!r}: no module of that name was found'
     raise ImportError(message)
+
+
+def import_tool(
+    tool: str | Callable[..., Any],
+    distribution: str | None = None,
+    *,
+    extras: Mapping[str, str] | None = None,
+    import_names: Mapping[str, str] | None = None) -> Any:
+    """Returns `tool`, importing it first if it is an import path.
+
+    A package built on `chrisjen` can wrap tools from packages that only its
+    optional extras install. Naming that package as `distribution` makes the
+    error for a missing package say which extra installs it.
+
+    Args:
+        tool: a callable, or the import path of one (such as
+            "sklearn.preprocessing.MinMaxScaler").
+        distribution: the installed distribution whose extras may install
+            the tool's package (such as "amos"). Defaults to `None`, in which
+            case no extra is named.
+        extras: extras to check first, by the name that each package is
+            imported by (see `extra_of`). Defaults to `None`.
+        import_names: the names that packages are imported by, by the names
+            they are installed by (see `extra_of`). Defaults to `None`.
+
+    Raises:
+        ImportError: if `tool` is an import path that cannot be imported. If
+            an extra of `distribution` installs the package, the message says
+            which extra.
+
+    Returns:
+        The tool.
+
+    """
+    if not isinstance(tool, str):
+        return tool
+    try:
+        return import_object(tool)
+    except ImportError as error:
+        if distribution is None:
+            raise
+        package = tool.split('.')[0].split(':')[0]
+        extra = extra_of(
+            package,
+            distribution,
+            extras = extras,
+            import_names = import_names)
+        if extra is None:
+            raise
+        # A package that is installed but fails to import one of its own
+        # dependencies is a real problem, which installing it would not fix.
+        if (
+            isinstance(error, ModuleNotFoundError)
+            and error.name is not None
+            and error.name.split('.')[0] != package
+            and importlib.util.find_spec(package) is not None):
+            raise
+        message = (
+            f'{error}. The {package!r} package is optional: install it with '
+            f'"pip install {distribution}[{extra}]"')
+        if any(name == 'all' for _, name in requirements(distribution)):
+            message += f' (or "pip install {distribution}[all]")'
+        raise ImportError(message) from error
 
 
 def flatten_dict(item: MutableMapping[str, Any]) -> dict[str, Any]:
@@ -152,6 +306,104 @@ def listify_names(item: Any) -> list[str]:
         for value in _iterify(item)
         for part in str(value).split(',')
         if part.strip()]
+
+
+@contextlib.contextmanager
+def preserved_logging() -> Generator[None, None, None]:
+    """Restores the root logger after code that changes it.
+
+    Some packages configure the root logger when they run, which would make
+    every library print its informational messages. Code in this context
+    leaves the root logger's level and handlers as they were.
+
+    Yields:
+        None: control, to the code in the context.
+
+    """
+    root = logging.getLogger()
+    level, handlers = root.level, list(root.handlers)
+    try:
+        yield
+    finally:
+        root.setLevel(level)
+        for handler in list(root.handlers):
+            if handler not in handlers:
+                root.removeHandler(handler)
+        # A package may also have removed handlers (with `force = True`).
+        for handler in handlers:
+            if handler not in root.handlers:
+                root.addHandler(handler)
+
+
+@functools.cache
+def requirements(distribution: str) -> tuple[tuple[str, str | None], ...]:
+    """Returns the packages that `distribution` requires, and the extra of each.
+
+    Args:
+        distribution: the name of an installed distribution (such as "amos").
+
+    Returns:
+        The name of each package in the requirements of `distribution` (as
+            installed, such as "scikit-learn"), in order, with the extra that
+            installs it, or `None` for one that is always installed. Empty
+            if the metadata of `distribution` cannot be found (as when it is
+            not installed).
+
+    """
+    try:
+        lines = importlib.metadata.requires(distribution) or []
+    except importlib.metadata.PackageNotFoundError:
+        return ()
+    found = []
+    for line in lines:
+        name = _REQUIREMENT_NAME.match(line)
+        extra = _REQUIREMENT_EXTRA.search(line)
+        if name is not None:
+            found.append((
+                name.group(0).lower(),
+                None if extra is None else extra.group(1)))
+    return tuple(found)
+
+
+def warn_of_misspellings(
+    function: Callable[..., Any],
+    arguments: Mapping[str, Any],
+    accepted: Mapping[str, Any],
+    name: str,
+    *,
+    names: Iterable[str] | None = None) -> None:
+    """Logs a warning for arguments that look like a misspelled name.
+
+    A tool is only passed the arguments that it accepts (see
+    `accepted_arguments`), since a section of the settings can be shared by
+    several nodes. So an argument whose name is misspelled would be left out
+    without a word. One that is left out is reported if its name is nearly
+    that of a parameter that the tool accepts and that was not set.
+
+    Args:
+        function: the tool (a callable, usually a class).
+        arguments: the arguments given.
+        accepted: those that are passed to the tool.
+        name: name of the node that uses the tool, for the message.
+        names: the names of the parameters that the tool accepts. Defaults to
+            `None`, in which case they are found from its signature.
+
+    """
+    left_out = [str(key) for key in arguments if key not in accepted]
+    if not left_out:
+        return
+    if names is None:
+        try:
+            names = inspect.signature(function).parameters
+        except (TypeError, ValueError):
+            return
+    unset = [key for key in names if key not in accepted]
+    for key in left_out:
+        close = difflib.get_close_matches(key, unset, n = 1, cutoff = 0.85)
+        if close:
+            logger.warning(
+                f'{name!r} does not use the parameter {key!r}: did you mean '
+                f'{close[0]!r}?')
 
 
 # The private names of `flatten_dict`, `label_path`, and `listify_names`,
