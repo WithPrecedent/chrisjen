@@ -567,4 +567,3 @@ def test_finding_the_parts_of_a_workflow(tmp_path: pathlib.Path) -> None:
     assert workflows.name_path_positions(
         [[chrisjen.NullVertex()], [chrisjen.NullVertex()]]) == {0: 'step_1'}
     assert workflows.name_path_positions(project.workflow.walk()) == {}
-
